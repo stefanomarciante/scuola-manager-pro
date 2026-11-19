@@ -38,10 +38,11 @@ export default function DashboardPage({ user, userRole }) {
   const [hoveredTeacher, setHoveredTeacher] = useState(null);
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
 
-  // === STATI BUDGET ===
+  // === STATI BUDGET E CEDOLINO ===
   const [budgetConfig, setBudgetConfig] = useState({});
   const [editingBudgetPlesso, setEditingBudgetPlesso] = useState(null);
   const [budgetInputValue, setBudgetInputValue] = useState('');
+  const [cedolinoPrintTarget, setCedolinoPrintTarget] = useState(null);
 
   // === STATI ASSEGNAZIONE MANUALE ===
   const [manualSubInput, setManualSubInput] = useState('');
@@ -130,8 +131,8 @@ export default function DashboardPage({ user, userRole }) {
   };
 
   // === INTESTAZIONE STAMPA CONDIVISA ===
-  const renderPrintHeader = () => (
-    <div className="hidden print:flex justify-between items-start mb-8 border-b-2 border-black pb-4">
+  const renderPrintHeader = (customPlesso = null, alwaysVisible = false) => (
+    <div className={`${alwaysVisible ? 'flex' : 'hidden print:flex'} justify-between items-start mb-8 border-b-2 border-black pb-4`}>
         <div className="flex items-center gap-4">
             <img src={logoChinnici} alt="Logo Scuola" className="h-24 w-24 object-contain" />
             <div className="text-left">
@@ -146,7 +147,9 @@ export default function DashboardPage({ user, userRole }) {
         <div className="flex items-center gap-3 text-right">
             <div>
                 <h2 className="text-lg font-bold text-teal-600">ScuolaManager Pro</h2>
-                <p className="text-xs text-gray-500 uppercase">{userRole?.plesso !== 'NESSUNO' ? `Plesso: ${userRole?.plesso}` : 'Sostituzioni'}</p>
+                <p className="text-xs text-gray-500 uppercase">
+                    {customPlesso ? `Plesso: ${customPlesso}` : (userRole?.plesso !== 'NESSUNO' ? `Plesso: ${userRole?.plesso}` : 'Sostituzioni')}
+                </p>
             </div>
             <img src={logoApp} alt="Logo App" className="h-14 w-14 object-contain rounded-md shadow-sm" />
         </div>
@@ -287,7 +290,7 @@ export default function DashboardPage({ user, userRole }) {
           stats[p] = { usate: 0, logs: [], max: getPlessoBudgetMax(p) };
       });
 
-      historicalLogs.filter(log => !log.isDraft && log.modalita.includes('Pagamento')).forEach(log => {
+      historicalLogs.filter(log => !log.isDraft && log.modalita && log.modalita.toUpperCase().includes('PAGAMENTO')).forEach(log => {
           if(!stats[log.plesso]) stats[log.plesso] = { usate: 0, logs: [], max: getPlessoBudgetMax(log.plesso) };
           stats[log.plesso].usate += 1;
           stats[log.plesso].logs.push(log);
@@ -302,6 +305,17 @@ export default function DashboardPage({ user, userRole }) {
       return stats;
   };
   const budgetStats = getBudgetStats();
+
+  const groupPaidLogsByTeacher = (logs) => {
+      const grouped = {};
+      logs.forEach(log => {
+          if (!grouped[log.docente_sostituto]) {
+              grouped[log.docente_sostituto] = [];
+          }
+          grouped[log.docente_sostituto].push(log);
+      });
+      return Object.entries(grouped).sort((a, b) => a[0].localeCompare(b[0]));
+  };
 
   // === TOOLTIP HANDLERS ===
   const handleMouseMove = (e, docente) => {
@@ -632,6 +646,13 @@ export default function DashboardPage({ user, userRole }) {
   const assignManualSubstitute = async () => {
       if (!manualSubInput.trim()) return;
       const cleanName = cleanStr(manualSubInput);
+
+      let modalitaFinale = manualSubMode;
+      if (manualSubMode === 'A Pagamento') {
+          const isSoloSostegno = scheduleDB.some(s => s.docente === cleanName && s.ruolo === 'SOSTEGNO') &&
+                                 !scheduleDB.some(s => s.docente === cleanName && s.ruolo === 'CURRICULARE');
+          modalitaFinale = isSoloSostegno ? "A Pagamento (Sostegno)" : "A Pagamento";
+      }
       
       const newLog = {
           id: crypto.randomUUID(),
@@ -642,7 +663,7 @@ export default function DashboardPage({ user, userRole }) {
           classe: activeSlotSearch.classe,
           docente_assente: activeSlotSearch.docente,
           docente_sostituto: cleanName,
-          modalita: manualSubMode, 
+          modalita: modalitaFinale, 
           responsabile_firma: userRole.nome,
           plesso: activeSlotSearch.plesso,
           isDraft: true
@@ -1279,7 +1300,7 @@ export default function DashboardPage({ user, userRole }) {
                           </div>
                        )}
 
-                       {/* ASSEGNAZIONE MANUALE (Cambio Turno / Recupero) */}
+                       {/* ASSEGNAZIONE MANUALE (Cambio Turno / Recupero / A Pagamento) */}
                        <div className="flex flex-col md:flex-row gap-2 mb-4 bg-white p-3 rounded border border-teal-100 shadow-sm mt-2">
                            <div className="flex-1 relative">
                                <input type="text" placeholder="Assegna manualmente (es. ROSSI)" value={manualSubInput} onChange={(e) => setManualSubInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && assignManualSubstitute()} className="w-full p-2 border border-gray-300 rounded text-sm uppercase focus:outline-none focus:border-teal-500" />
@@ -1294,6 +1315,7 @@ export default function DashboardPage({ user, userRole }) {
                            <select value={manualSubMode} onChange={(e) => setManualSubMode(e.target.value)} className="p-2 border border-gray-300 rounded text-sm focus:outline-none focus:border-teal-500 bg-white">
                                <option value="Cambio Turno">Cambio Turno</option>
                                <option value="Recupero">Recupero Ore</option>
+                               <option value="A Pagamento">A Pagamento</option>
                            </select>
                            <button onClick={assignManualSubstitute} className="bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 font-bold text-sm rounded transition-colors">Assegna</button>
                        </div>
@@ -1597,78 +1619,199 @@ export default function DashboardPage({ user, userRole }) {
 
         {/* ================= TAB RENDICONTAZIONE PAGAMENTI ================= */}
         {activeTab === 'RENDICONTAZIONE' && (
-           <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
-              <div className="flex justify-between items-center mb-6 border-b border-gray-100 pb-4 print:hidden">
-                 <div>
-                    <h3 className="text-lg font-bold text-gray-800">Rendicontazione Ore a Pagamento</h3>
-                    <p className="text-xs text-gray-500 font-semibold mt-1">Stato utilizzo budget per ogni plesso</p>
+           <>
+              {/* MODALE ANTEPRIMA E STAMPA CEDOLINO PERSONALE DOCENTE */}
+              {cedolinoPrintTarget && (
+                 <div className="fixed inset-0 bg-black/50 z-50 flex items-start justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0 print:block">
+                    <div className="bg-white rounded-xl shadow-2xl max-w-3xl w-full p-6 md:p-8 my-6 print:my-0 print:shadow-none print:max-w-none print:p-0 print:rounded-none">
+                       <div className="flex justify-between items-center border-b border-gray-200 pb-3 mb-6 print:hidden">
+                          <h3 className="text-lg font-bold text-teal-800">Cedolino Personale — {cedolinoPrintTarget.docente}</h3>
+                          <div className="flex gap-2">
+                             <button onClick={() => window.print()} className="bg-[#1a365d] hover:bg-[#12284c] text-white px-4 py-2 rounded text-sm font-bold shadow-sm transition-colors flex items-center gap-2">
+                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>
+                                Stampa / Salva PDF
+                             </button>
+                             <button onClick={() => setCedolinoPrintTarget(null)} className="bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded text-sm font-bold transition-colors">
+                                Chiudi
+                             </button>
+                          </div>
+                       </div>
+
+                       {renderPrintHeader(cedolinoPrintTarget.plesso, true)}
+
+                       <div className="mb-6 text-center">
+                          <h2 className="text-xl font-bold uppercase text-black">Cedolino Rendicontazione Personale</h2>
+                          <p className="text-sm mt-1 text-gray-700 uppercase font-semibold">Ore Eccedenti / Sostituzioni a Pagamento</p>
+                       </div>
+
+                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-gray-50 border border-gray-300 print:border-black p-4 rounded mb-6 text-sm">
+                          <div>
+                             <span className="block text-[10px] font-bold uppercase text-gray-500">Docente Beneficiario</span>
+                             <span className="font-bold text-base text-black">{cedolinoPrintTarget.docente}</span>
+                          </div>
+                          <div>
+                             <span className="block text-[10px] font-bold uppercase text-gray-500">Plesso</span>
+                             <span className="font-bold text-black">{cedolinoPrintTarget.plesso}</span>
+                          </div>
+                          <div>
+                             <span className="block text-[10px] font-bold uppercase text-gray-500">Totale Ore Effettuate</span>
+                             <span className="font-bold text-base text-teal-700 print:text-black">{cedolinoPrintTarget.logs.length} {cedolinoPrintTarget.logs.length === 1 ? 'ora' : 'ore'}</span>
+                          </div>
+                       </div>
+
+                       <table className="w-full text-sm text-left border border-gray-300 print:border-black mb-8">
+                          <thead className="bg-gray-100 print:bg-white print:border-b-2 print:border-black">
+                             <tr>
+                                <th className="p-2 border-r">N.</th>
+                                <th className="p-2 border-r">Data</th>
+                                <th className="p-2 border-r">Ora</th>
+                                <th className="p-2 border-r">Classe</th>
+                                <th className="p-2 border-r">Docente Sostituito</th>
+                                <th className="p-2 border-r">Tipologia</th>
+                                <th className="p-2">Responsabile</th>
+                             </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-200 print:divide-black">
+                             {cedolinoPrintTarget.logs.sort((a,b) => new Date(a.dataISO) - new Date(b.dataISO) || a.ora.localeCompare(b.ora)).map((log, idx) => (
+                                <tr key={log.id}>
+                                   <td className="p-2 border-r font-semibold">{idx + 1}</td>
+                                   <td className="p-2 border-r font-semibold">{formatDataEstesa(log.dataISO)}</td>
+                                   <td className="p-2 border-r">{log.ora}</td>
+                                   <td className="p-2 border-r font-bold">{log.classe}</td>
+                                   <td className="p-2 border-r">{log.docente_assente}</td>
+                                   <td className="p-2 border-r text-xs font-semibold">{log.modalita}</td>
+                                   <td className="p-2 text-xs italic">{log.responsabile_firma}</td>
+                                </tr>
+                             ))}
+                          </tbody>
+                          <tfoot>
+                             <tr className="bg-gray-50 print:bg-white border-t-2 border-black font-bold">
+                                <td colSpan="6" className="p-2 text-right uppercase">Totale ore da liquidare:</td>
+                                <td className="p-2 text-base">{cedolinoPrintTarget.logs.length}</td>
+                             </tr>
+                          </tfoot>
+                       </table>
+
+                       <p className="text-xs text-gray-700 mb-12 text-justify">
+                          Il sottoscritto dichiara di aver regolarmente effettuato le ore di sostituzione sopra elencate, al di fuori del proprio orario di servizio obbligatorio, ai fini della liquidazione spettante.
+                       </p>
+
+                       <div className="flex justify-between gap-4 mt-10 pt-4">
+                          <div className="text-center flex-1">
+                             <span className="block text-xs font-bold uppercase">Firma del Docente</span>
+                             <span className="text-xs italic text-gray-700 mt-6 block">______________________</span>
+                          </div>
+                          <div className="text-center flex-1">
+                             <span className="block text-xs font-bold uppercase">Il Responsabile di Plesso</span>
+                             <span className="text-xs italic text-gray-700 mt-6 block">______________________</span>
+                          </div>
+                          <div className="text-center flex-1">
+                             <span className="block text-xs font-bold uppercase">VISTO: Il Dirigente Scolastico</span>
+                             <span className="text-xs italic text-gray-700 mt-6 block">______________________</span>
+                          </div>
+                       </div>
+                    </div>
                  </div>
-                 <button onClick={() => window.print()} className="bg-[#1a365d] hover:bg-[#12284c] text-white px-4 py-2 rounded text-sm font-bold shadow-sm transition-colors flex items-center gap-2">
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>
-                    Stampa Rendiconto
-                 </button>
-              </div>
+              )}
 
-              {renderPrintHeader()}
-              
-              <div className="hidden print:block mb-8 text-center">
-                    <h2 className="text-xl font-bold uppercase text-black">Rendicontazione Sostituzioni a Pagamento</h2>
-                    <p className="text-sm mt-1 text-gray-700 capitalize">Anno Scolastico In Corso</p>
-              </div>
+              {/* CONTENUTO PRINCIPALE RENDICONTO PLESSO */}
+              <div className={`bg-white rounded-xl shadow-sm border border-gray-200 p-5 ${cedolinoPrintTarget ? 'print:hidden' : ''}`}>
+                 <div className="flex justify-between items-center mb-6 border-b border-gray-100 pb-4 print:hidden">
+                    <div>
+                       <h3 className="text-lg font-bold text-gray-800">Rendicontazione Ore a Pagamento</h3>
+                       <p className="text-xs text-gray-500 font-semibold mt-1">Stato utilizzo budget per ogni plesso e cedolini personali</p>
+                    </div>
+                    <button onClick={() => window.print()} className="bg-[#1a365d] hover:bg-[#12284c] text-white px-4 py-2 rounded text-sm font-bold shadow-sm transition-colors flex items-center gap-2">
+                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>
+                       Stampa Rendiconto
+                    </button>
+                 </div>
 
-              {Object.entries(budgetStats).map(([plesso, data]) => {
-                  const max = data.max;
-                  return (
-                      <div key={plesso} className="mb-8 break-inside-avoid">
-                          <div className="flex justify-between items-end mb-2">
-                              <h4 className="font-bold text-lg text-teal-800">{plesso}</h4>
-                              <span className="text-sm font-bold bg-gray-100 px-3 py-1 rounded">Residuo: <span className={max - data.usate <= 5 ? 'text-red-500' : 'text-green-600'}>{max - data.usate} ore</span> / {max}</span>
-                          </div>
-                          <div className="w-full bg-gray-200 rounded-full h-2.5 mb-4 print:hidden">
-                              <div className={`h-2.5 rounded-full ${data.usate >= max ? 'bg-red-500' : data.usate >= (max*0.8) ? 'bg-yellow-500' : 'bg-green-500'}`} style={{ width: `${Math.min((data.usate / max) * 100, 100)}%` }}></div>
-                          </div>
-                          
-                          {data.logs.length > 0 ? (
-                              <table className="w-full text-sm text-left border border-gray-200 print:border-black">
-                                  <thead className="bg-gray-50 print:bg-white print:border-b-2 print:border-black">
-                                      <tr>
-                                          <th className="p-2 border-r">Data</th>
-                                          <th className="p-2 border-r">Docente Sostituto (Beneficiario)</th>
-                                          <th className="p-2 border-r">Ora / Classe</th>
-                                          <th className="p-2 border-r">Docente Assente</th>
-                                          <th className="p-2">Firma Responsabile</th>
-                                      </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-gray-200 print:divide-black">
-                                      {data.logs.sort((a,b) => new Date(a.dataISO) - new Date(b.dataISO)).map(log => (
-                                          <tr key={log.id} className="hover:bg-gray-50">
-                                              <td className="p-2 border-r font-semibold">{formatDataEstesa(log.dataISO)}</td>
-                                              <td className="p-2 border-r text-green-700 font-bold print:text-black">{log.docente_sostituto}</td>
-                                              <td className="p-2 border-r">{log.ora} in <span className="font-bold">{log.classe}</span></td>
-                                              <td className="p-2 border-r text-red-500 print:text-gray-700">{log.docente_assente}</td>
-                                              <td className="p-2 text-xs italic">{log.responsabile_firma}</td>
-                                          </tr>
-                                      ))}
-                                  </tbody>
-                              </table>
-                          ) : (
-                              <p className="text-sm text-gray-500 italic p-4 bg-gray-50 border border-dashed border-gray-200 rounded">Nessuna sostituzione a pagamento registrata per questo plesso.</p>
-                          )}
+                 {renderPrintHeader()}
+                 
+                 <div className="hidden print:block mb-8 text-center">
+                       <h2 className="text-xl font-bold uppercase text-black">Rendicontazione Sostituzioni a Pagamento</h2>
+                       <p className="text-sm mt-1 text-gray-700 capitalize">Anno Scolastico In Corso</p>
+                 </div>
 
-                          <div className="hidden print:flex justify-between mt-12 mb-8">
-                             <div className="text-center w-56">
-                                 <span className="block text-xs font-bold uppercase">Il Responsabile di Plesso</span>
-                                 <span className="text-xs italic text-gray-700 mt-1 block">________________________</span>
+                 {Object.entries(budgetStats).map(([plesso, data]) => {
+                     const max = data.max;
+                     const teacherGroups = groupPaidLogsByTeacher(data.logs);
+                     return (
+                         <div key={plesso} className="mb-8 break-inside-avoid">
+                             <div className="flex justify-between items-end mb-2">
+                                 <h4 className="font-bold text-lg text-teal-800">{plesso}</h4>
+                                 <span className="text-sm font-bold bg-gray-100 px-3 py-1 rounded">Residuo: <span className={max - data.usate <= 5 ? 'text-red-500' : 'text-green-600'}>{max - data.usate} ore</span> / {max}</span>
                              </div>
-                             <div className="text-center w-56">
-                                 <span className="block text-xs font-bold uppercase">VISTO: Il Dirigente Scolastico</span>
-                                 <span className="text-xs italic text-gray-700 mt-1 block">________________________</span>
+                             <div className="w-full bg-gray-200 rounded-full h-2.5 mb-4 print:hidden">
+                                 <div className={`h-2.5 rounded-full ${data.usate >= max ? 'bg-red-500' : data.usate >= (max*0.8) ? 'bg-yellow-500' : 'bg-green-500'}`} style={{ width: `${Math.min((data.usate / max) * 100, 100)}%` }}></div>
                              </div>
-                          </div>
-                      </div>
-                  );
-              })}
-           </div>
+
+                             {/* RIQUADRO CEDOLINI PERSONALI PER DOCENTE */}
+                             {teacherGroups.length > 0 && (
+                                 <div className="mb-4 bg-teal-50/60 border border-teal-200 rounded-lg p-3 print:hidden">
+                                     <h5 className="text-xs font-bold uppercase text-teal-800 mb-2">Cedolini Personali Docenti ({plesso})</h5>
+                                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                         {teacherGroups.map(([docente, teacherLogs]) => (
+                                             <div key={docente} className="bg-white border border-teal-100 rounded p-2.5 flex justify-between items-center shadow-sm">
+                                                 <div>
+                                                     <span className="font-bold text-xs text-gray-800 block">{docente}</span>
+                                                     <span className="text-[11px] font-semibold text-teal-600">{teacherLogs.length} {teacherLogs.length === 1 ? 'ora' : 'ore'} a pagamento</span>
+                                                 </div>
+                                                 <button
+                                                     onClick={() => setCedolinoPrintTarget({ plesso, docente, logs: teacherLogs })}
+                                                     className="bg-teal-600 hover:bg-teal-700 text-white px-2.5 py-1.5 rounded text-[11px] font-bold uppercase transition-colors"
+                                                 >
+                                                     Cedolino
+                                                 </button>
+                                             </div>
+                                         ))}
+                                     </div>
+                                 </div>
+                             )}
+                             
+                             {data.logs.length > 0 ? (
+                                 <table className="w-full text-sm text-left border border-gray-200 print:border-black">
+                                     <thead className="bg-gray-50 print:bg-white print:border-b-2 print:border-black">
+                                         <tr>
+                                             <th className="p-2 border-r">Data</th>
+                                             <th className="p-2 border-r">Docente Sostituto (Beneficiario)</th>
+                                             <th className="p-2 border-r">Ora / Classe</th>
+                                             <th className="p-2 border-r">Docente Assente</th>
+                                             <th className="p-2">Firma Responsabile</th>
+                                         </tr>
+                                     </thead>
+                                     <tbody className="divide-y divide-gray-200 print:divide-black">
+                                         {data.logs.sort((a,b) => new Date(a.dataISO) - new Date(b.dataISO)).map(log => (
+                                             <tr key={log.id} className="hover:bg-gray-50">
+                                                 <td className="p-2 border-r font-semibold">{formatDataEstesa(log.dataISO)}</td>
+                                                 <td className="p-2 border-r text-green-700 font-bold print:text-black">{log.docente_sostituto}</td>
+                                                 <td className="p-2 border-r">{log.ora} in <span className="font-bold">{log.classe}</span></td>
+                                                 <td className="p-2 border-r text-red-500 print:text-gray-700">{log.docente_assente}</td>
+                                                 <td className="p-2 text-xs italic">{log.responsabile_firma}</td>
+                                             </tr>
+                                         ))}
+                                     </tbody>
+                                 </table>
+                             ) : (
+                                 <p className="text-sm text-gray-500 italic p-4 bg-gray-50 border border-dashed border-gray-200 rounded">Nessuna sostituzione a pagamento registrata per questo plesso.</p>
+                             )}
+
+                             <div className="hidden print:flex justify-between mt-12 mb-8">
+                                <div className="text-center w-56">
+                                    <span className="block text-xs font-bold uppercase">Il Responsabile di Plesso</span>
+                                    <span className="text-xs italic text-gray-700 mt-1 block">________________________</span>
+                                </div>
+                                <div className="text-center w-56">
+                                    <span className="block text-xs font-bold uppercase">VISTO: Il Dirigente Scolastico</span>
+                                    <span className="text-xs italic text-gray-700 mt-1 block">________________________</span>
+                                </div>
+                             </div>
+                         </div>
+                     );
+                 })}
+              </div>
+           </>
         )}
 
         {/* ================= TAB DATABASE ORARI (VICEPRESIDENZA) ================= */}
