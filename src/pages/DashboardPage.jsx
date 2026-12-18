@@ -33,9 +33,11 @@ export default function DashboardPage({ user, userRole }) {
   const [activeSlotSearch, setActiveSlotSearch] = useState(null);
   const [candidates, setCandidates] = useState([]);
   const [incastri, setIncastri] = useState([]);
+  const [activeDropdown, setActiveDropdown] = useState(null);
 
   // === STATI TOOLTIP ORARIO ===
   const [hoveredTeacher, setHoveredTeacher] = useState(null);
+  const [hoveredClass, setHoveredClass] = useState(null);
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
 
   // === STATI BUDGET E CEDOLINO ===
@@ -82,11 +84,26 @@ export default function DashboardPage({ user, userRole }) {
         if (classeClean.includes('NICOLOSI')) return "NICOLOSI";
     }
 
+    // 1. Prima cerca corrispondenza esatta
     for (const [plesso, classiArray] of Object.entries(MAPPA_CLASSI_PLESSI)) {
       for (const sigla of classiArray) {
-        if (classeNoSpace.includes(sigla.toUpperCase().replace(/\s+/g, ''))) return plesso;
+        if (classeNoSpace === sigla.toUpperCase().replace(/\s+/g, '')) return plesso;
       }
     }
+
+    // 2. Poi cerca per inclusione dando priorità alle sigle più lunghe
+    const tutteLeSigle = [];
+    for (const [plesso, classiArray] of Object.entries(MAPPA_CLASSI_PLESSI)) {
+      for (const sigla of classiArray) {
+        tutteLeSigle.push({ plesso, siglaClean: sigla.toUpperCase().replace(/\s+/g, '') });
+      }
+    }
+    tutteLeSigle.sort((a, b) => b.siglaClean.length - a.siglaClean.length);
+
+    for (const item of tutteLeSigle) {
+      if (classeNoSpace.includes(item.siglaClean)) return item.plesso;
+    }
+
     return null; 
   };
 
@@ -101,6 +118,12 @@ export default function DashboardPage({ user, userRole }) {
   const cleanStr = (str) => {
     if (!str) return "";
     return String(str).trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/['`’´]/g, '').replace(/\s+/g, ' ');  
+  };
+
+  // Confronto ESATTO tra docenti (risolve il bug DORO vs DOROTEA e ogni omonimia parziale)
+  const docentiCorrispondono = (docA, docB) => {
+    if (!docA || !docB) return false;
+    return cleanStr(docA) === cleanStr(docB);
   };
 
   const classiCorrispondono = (classeA, classeB) => {
@@ -250,31 +273,31 @@ export default function DashboardPage({ user, userRole }) {
     const clean = cleanStr(input);
     const activeDb = getFilteredScheduleDB();
     const allTeachers = Array.from(new Set(activeDb.map(s => s.docente).filter(Boolean)));
-    return allTeachers.filter(t => t.includes(clean)).sort();
+    return allTeachers.filter(t => cleanStr(t).includes(clean)).sort();
   };
 
   const activeAbsences = absentTeachers.filter(t => t.dataISO === targetDateStr);
   
   const filteredActiveAbsences = activeAbsences.filter(t => {
     if (userRole?.type === 'VICEPRESIDENZA' || userRole?.plesso === 'TUTTI' || userRole?.type === 'GUEST') return true;
-    return scheduleDB.some(s => s.giorno === targetDay && s.docente === t.nome && s.plesso === userRole?.plesso);
+    return scheduleDB.some(s => s.giorno === targetDay && docentiCorrispondono(s.docente, t.nome) && s.plesso === userRole?.plesso);
   });
 
   const filteredSubstitutionsLog = substitutionsLog.filter(log => {
     if (userRole?.type === 'VICEPRESIDENZA' || userRole?.plesso === 'TUTTI' || userRole?.type === 'GUEST') return true;
-    const docenteAppartiene = scheduleDB.some(s => s.docente === log.docente_assente && s.plesso === userRole?.plesso);
+    const docenteAppartiene = scheduleDB.some(s => docentiCorrispondono(s.docente, log.docente_assente) && s.plesso === userRole?.plesso);
     return log.plesso === userRole?.plesso && docenteAppartiene;
   });
 
   const filteredHistoricalLogs = historicalLogs.filter(log => {
     if (userRole?.type === 'VICEPRESIDENZA' || userRole?.plesso === 'TUTTI' || userRole?.type === 'GUEST') return true;
-    const docenteAppartiene = scheduleDB.some(s => s.docente === log.docente_assente && s.plesso === userRole?.plesso);
+    const docenteAppartiene = scheduleDB.some(s => docentiCorrispondono(s.docente, log.docente_assente) && s.plesso === userRole?.plesso);
     return log.plesso === userRole?.plesso && docenteAppartiene;
   });
 
   const filteredAssemblyTeachers = (assembliesDB.find(a => a.dataISO === assemblyDateStr)?.docenti || []).filter(t => {
     if (userRole?.type === 'VICEPRESIDENZA' || userRole?.plesso === 'TUTTI' || userRole?.type === 'GUEST') return true;
-    return scheduleDB.some(s => s.giorno === assemblyDay && s.docente === t && s.plesso === userRole?.plesso);
+    return scheduleDB.some(s => s.giorno === assemblyDay && docentiCorrispondono(s.docente, t) && s.plesso === userRole?.plesso);
   });
 
   // === CALCOLO BUDGET RENDICONTAZIONE ===
@@ -317,9 +340,10 @@ export default function DashboardPage({ user, userRole }) {
       return Object.entries(grouped).sort((a, b) => a[0].localeCompare(b[0]));
   };
 
-  // === TOOLTIP HANDLERS ===
+  // === TOOLTIP HANDLERS (DOCENTE E CLASSE) ===
   const handleMouseMove = (e, docente) => {
       if (!docente || docente === 'USCITA ANTICIPATA' || docente === 'INGRESSO POSTICIPATO') return;
+      setHoveredClass(null);
       setHoveredTeacher(docente);
       setTooltipPos({ x: e.clientX, y: e.clientY });
   };
@@ -327,28 +351,41 @@ export default function DashboardPage({ user, userRole }) {
       setHoveredTeacher(null);
   };
 
+  const handleClassMouseMove = (e, classe, plesso = null) => {
+      if (!classe) return;
+      const cUpper = String(classe).toUpperCase().trim();
+      if (cUpper.includes('DISP') || cUpper.includes('POT') || cUpper === 'D' || cUpper === 'P') return;
+      setHoveredTeacher(null);
+      setHoveredClass({ nome: classe, plesso: plesso || determinaPlessoDaClasse(classe) });
+      setTooltipPos({ x: e.clientX, y: e.clientY });
+  };
+  const handleClassMouseLeave = () => {
+      setHoveredClass(null);
+  };
+
   const renderTeacherTooltip = () => {
     if (!hoveredTeacher || hoveredTeacher === 'USCITA ANTICIPATA' || hoveredTeacher === 'INGRESSO POSTICIPATO') return null;
-    const tSlots = scheduleDB.filter(s => s.docente === hoveredTeacher);
+    const tSlots = scheduleDB.filter(s => docentiCorrispondono(s.docente, hoveredTeacher));
     const days = ['LUNEDI', 'MARTEDI', 'MERCOLEDI', 'GIOVEDI', 'VENERDI', 'SABATO'];
+    const highlightDay = activeTab === 'ASSEMBLEE' ? assemblyDay : targetDay;
     
-    const safeX = tooltipPos.x + 300 > window.innerWidth ? tooltipPos.x - 310 : tooltipPos.x + 15;
-    const safeY = tooltipPos.y + 180 > window.innerHeight ? tooltipPos.y - 190 : tooltipPos.y + 15;
+    const safeX = tooltipPos.x + 300 > window.innerWidth ? Math.max(10, tooltipPos.x - 310) : tooltipPos.x + 15;
+    const safeY = tooltipPos.y + 180 > window.innerHeight ? Math.max(10, tooltipPos.y - 190) : tooltipPos.y + 15;
 
     return (
       <div 
-        className="fixed bg-white border-2 border-teal-500 shadow-2xl p-3 rounded-lg z-[9999] pointer-events-none w-72"
+        className="fixed bg-white border-2 border-teal-500 shadow-2xl p-3 rounded-lg z-[9999] pointer-events-none w-72 print:hidden"
         style={{ top: safeY, left: safeX }}
       >
         <div className="flex justify-between items-center border-b border-teal-100 pb-1 mb-2">
           <h4 className="font-bold text-teal-900 text-xs uppercase">{hoveredTeacher}</h4>
-          <span className="text-[10px] font-bold bg-teal-50 text-teal-700 px-1.5 py-0.5 rounded">Orario Settimanale</span>
+          <span className="text-[10px] font-bold bg-teal-50 text-teal-700 px-1.5 py-0.5 rounded">Orario Docente</span>
         </div>
         <div className="text-[11px] space-y-1.5 leading-tight">
           {days.map(d => {
             const daySlots = tSlots.filter(s => s.giorno === d).sort((a,b) => a.ora.localeCompare(b.ora));
             if (daySlots.length === 0) return null;
-            const isTargetDay = d === targetDay;
+            const isTargetDay = d === highlightDay;
             return (
               <div key={d} className={`flex gap-2 p-1 rounded ${isTargetDay ? 'bg-teal-50 font-semibold' : ''}`}>
                 <span className={`font-bold w-8 ${isTargetDay ? 'text-teal-700' : 'text-gray-700'}`}>{d.substring(0,3)}:</span>
@@ -368,6 +405,70 @@ export default function DashboardPage({ user, userRole }) {
     );
   };
 
+  const renderClassTooltip = () => {
+    if (!hoveredClass || !hoveredClass.nome) return null;
+    const baseDb = getFilteredScheduleDB();
+    const cSlots = baseDb.filter(s => 
+      s.tipologia !== 'A DISPOSIZIONE' &&
+      s.tipologia !== 'POTENZIAMENTO' &&
+      classiCorrispondono(s.classe, hoveredClass.nome) &&
+      (!hoveredClass.plesso || s.plesso === hoveredClass.plesso)
+    );
+    const days = ['LUNEDI', 'MARTEDI', 'MERCOLEDI', 'GIOVEDI', 'VENERDI', 'SABATO'];
+    const highlightDay = activeTab === 'ASSEMBLEE' ? assemblyDay : targetDay;
+    const plessoClasse = hoveredClass.plesso || (cSlots.length > 0 ? cSlots[0].plesso : null);
+
+    const safeX = tooltipPos.x + 400 > window.innerWidth ? Math.max(10, tooltipPos.x - 410) : tooltipPos.x + 15;
+    const safeY = tooltipPos.y + 260 > window.innerHeight ? Math.max(10, tooltipPos.y - 270) : tooltipPos.y + 15;
+
+    return (
+      <div
+        className="fixed bg-white border-2 border-[#1a365d] shadow-2xl p-3 rounded-lg z-[9999] pointer-events-none w-96 print:hidden"
+        style={{ top: safeY, left: safeX }}
+      >
+        <div className="flex justify-between items-center border-b border-gray-200 pb-1 mb-2">
+          <div>
+            <h4 className="font-bold text-[#1a365d] text-xs uppercase">Classe {hoveredClass.nome}</h4>
+            {plessoClasse && <span className="text-[9px] font-bold text-gray-400 uppercase">{plessoClasse}</span>}
+          </div>
+          <span className="text-[10px] font-bold bg-blue-50 text-[#1a365d] px-1.5 py-0.5 rounded">Orario Classe</span>
+        </div>
+        <div className="text-[11px] space-y-1.5 leading-tight">
+          {days.map(d => {
+            const daySlots = cSlots.filter(s => s.giorno === d).sort((a,b) => a.ora.localeCompare(b.ora));
+            if (daySlots.length === 0) return null;
+
+            const groupedByHour = {};
+            daySlots.forEach(s => {
+              if (!groupedByHour[s.ora]) groupedByHour[s.ora] = [];
+              const docLabel = s.ruolo === 'SOSTEGNO' ? `${s.docente} (S)` : s.docente;
+              if (!groupedByHour[s.ora].includes(docLabel)) {
+                groupedByHour[s.ora].push(docLabel);
+              }
+            });
+
+            const sortedHours = Object.keys(groupedByHour).sort((a, b) => a.localeCompare(b));
+            const isTargetDay = d === highlightDay;
+
+            return (
+              <div key={d} className={`flex gap-2 p-1 rounded ${isTargetDay ? 'bg-blue-50 font-semibold' : ''}`}>
+                <span className={`font-bold w-8 shrink-0 ${isTargetDay ? 'text-[#1a365d]' : 'text-gray-700'}`}>{d.substring(0,3)}:</span>
+                <span className="text-gray-600 flex-1">
+                  {sortedHours.map(ora => {
+                    const fascia = FASCIE_ORARIE_STANDARD.find(f => f.orario === ora);
+                    const oraLabel = fascia ? fascia.label : ora.substring(0,5);
+                    return `${oraLabel}(${groupedByHour[ora].join(' / ')})`;
+                  }).join(' · ')}
+                </span>
+              </div>
+            );
+          })}
+          {cSlots.length === 0 && <p className="text-gray-400 italic">Nessun orario caricato per questa classe</p>}
+        </div>
+      </div>
+    );
+  };
+
   // === LOGICA ASSENZE E SOSTITUZIONI ===
   const togglePartialHour = (orarioStr) => {
     setSelectedPartialHours(prev => prev.includes(orarioStr) ? prev.filter(h => h !== orarioStr) : [...prev, orarioStr]);
@@ -376,18 +477,25 @@ export default function DashboardPage({ user, userRole }) {
   const addAbsentTeacher = () => {
     if(!absentInput) return;
     const cleanName = cleanStr(absentInput);
-    
-    if (userRole?.type !== 'VICEPRESIDENZA' && userRole?.plesso !== 'TUTTI' && userRole?.type !== 'GUEST') {
-        const appartiene = scheduleDB.some(s => s.docente === cleanName && s.plesso === userRole?.plesso);
-        if (!appartiene) {
+    const activeDb = getFilteredScheduleDB();
+
+    // Verifica corrispondenza ESATTA nel database per evitare nomi incompleti o ambigui
+    const docenteEsisteEsatto = activeDb.some(s => docentiCorrispondono(s.docente, cleanName));
+    if (!docenteEsisteEsatto) {
+        const possibili = getTeacherSuggestions(cleanName);
+        if (possibili.length > 0) {
+            alert(`Seleziona il nominativo esatto dall'elenco suggerito (${possibili.slice(0, 5).join(', ')}).`);
+        } else if (userRole?.type !== 'VICEPRESIDENZA' && userRole?.plesso !== 'TUTTI' && userRole?.type !== 'GUEST') {
             alert(`Operazione negata. Il docente ${cleanName} non ha ore nel plesso di ${userRole?.plesso}.`);
-            return;
+        } else {
+            alert(`Il docente ${cleanName} non risulta presente nel database orari.`);
         }
+        return;
     }
 
     if(absenceMode === 'PARZIALE' && selectedPartialHours.length === 0) return alert("Seleziona almeno un'ora.");
     
-    const existingIndex = absentTeachers.findIndex(t => t.nome === cleanName && t.dataISO === targetDateStr);
+    const existingIndex = absentTeachers.findIndex(t => docentiCorrispondono(t.nome, cleanName) && t.dataISO === targetDateStr);
     const newRecord = { id: existingIndex >= 0 ? absentTeachers[existingIndex].id : crypto.randomUUID(), nome: cleanName, tipo: absenceMode, ore: absenceMode === 'PARZIALE' ? [...selectedPartialHours] : [], dataISO: targetDateStr };
     
     let updated = [...absentTeachers];
@@ -395,14 +503,14 @@ export default function DashboardPage({ user, userRole }) {
     else updated.push(newRecord);
     
     syncAbsences(updated);
-    setAbsentInput(''); setSelectedPartialHours([]);
+    setAbsentInput(''); setSelectedPartialHours([]); setActiveDropdown(null);
   };
 
   const getUncoveredSlots = () => {
     const activeDb = getFilteredScheduleDB();
     return activeDb.filter(s => {
       if (s.giorno !== targetDay) return false;
-      const absenceRecord = activeAbsences.find(at => s.docente.includes(at.nome));
+      const absenceRecord = activeAbsences.find(at => docentiCorrispondono(s.docente, at.nome));
       if (!absenceRecord) return false;
       return absenceRecord.tipo === 'INTERA' || absenceRecord.ore.includes(s.ora);
     });
@@ -410,25 +518,28 @@ export default function DashboardPage({ user, userRole }) {
 
   const openCandidateSearch = (slot) => {
       setActiveSlotSearch(slot);
+      setHoveredTeacher(null);
+      setHoveredClass(null);
+      setActiveDropdown(null);
       setManualSubInput('');
       setManualSubMode('Cambio Turno');
       const activeDb = getFilteredScheduleDB();
       const orariDelGiorno = activeDb.filter(s => s.giorno === targetDay);
       let orariDiQuestaOra = slot.ora === 'Tutto il giorno' ? orariDelGiorno : orariDelGiorno.filter(s => s.ora === slot.ora);
       
-      const docentiImpegnati = new Set(orariDiQuestaOra.map(s => s.docente));
+      const docentiImpegnati = new Set(orariDiQuestaOra.map(s => cleanStr(s.docente)));
       const docentiGiaAssegnatiOggi = substitutionsLog
           .filter(log => log.dataISO === targetDateStr && log.ora === slot.ora)
-          .map(log => log.docente_sostituto);
+          .map(log => cleanStr(log.docente_sostituto));
       docentiGiaAssegnatiOggi.forEach(doc => docentiImpegnati.add(doc));
 
       let potentialSubstitutes = [];
 
       // 1. COMPRESENZE, DISPOSIZIONI E POTENZIAMENTI
       orariDiQuestaOra.forEach(slotCorrente => {
-          if(docentiGiaAssegnatiOggi.includes(slotCorrente.docente)) return;
+          if(docentiGiaAssegnatiOggi.includes(cleanStr(slotCorrente.docente))) return;
           const isAssenteInQuestaOra = activeAbsences.some(at => {
-              if (!slotCorrente.docente.includes(at.nome)) return false;
+              if (!docentiCorrispondono(slotCorrente.docente, at.nome)) return false;
               if (at.tipo === 'INTERA') return true;
               return at.ore.includes(slotCorrente.ora);
           });
@@ -440,7 +551,7 @@ export default function DashboardPage({ user, userRole }) {
 
           const isStessoPlesso = slotCorrente.plesso === slot.plesso;
 
-          if (!isDisp && !isPot && classiCorrispondono(slotCorrente.classe, slot.classe)) {
+          if (!isDisp && !isPot && isStessoPlesso && classiCorrispondono(slotCorrente.classe, slot.classe)) {
               potentialSubstitutes.push({
                   id_cand: `${slotCorrente.docente}-SOST`,
                   docente: slotCorrente.docente,
@@ -464,12 +575,14 @@ export default function DashboardPage({ user, userRole }) {
       const debitiOrari = {};
       absentTeachers.forEach(a => {
           if (a.tipo === 'PARZIALE') {
-              debitiOrari[a.nome] = (debitiOrari[a.nome] || 0) + (a.ore?.length || 0);
+              const key = cleanStr(a.nome);
+              debitiOrari[key] = (debitiOrari[key] || 0) + (a.ore?.length || 0);
           }
       });
       historicalLogs.forEach(log => {
           if (log.modalita === 'Recupero' || log.modalita === 'Recupero Ore') {
-              debitiOrari[log.docente_sostituto] = (debitiOrari[log.docente_sostituto] || 0) - 1;
+              const key = cleanStr(log.docente_sostituto);
+              debitiOrari[key] = (debitiOrari[key] || 0) - 1;
           }
       });
 
@@ -481,19 +594,19 @@ export default function DashboardPage({ user, userRole }) {
 
       const tuttiDocentiOggi = new Set(orariDelGiorno.map(s => s.docente));
       tuttiDocentiOggi.forEach(doc => {
-          if (!docentiImpegnati.has(doc)) {
+          if (!docentiImpegnati.has(cleanStr(doc))) {
               const isAssenteInQuestaOra = activeAbsences.some(at => {
-                  if (!doc.includes(at.nome)) return false;
+                  if (!docentiCorrispondono(doc, at.nome)) return false;
                   if (at.tipo === 'INTERA') return true;
                   return at.ore.includes(slot.ora);
               });
 
               if (!isAssenteInQuestaOra) {
-                  const slotDelDocenteOggi = orariDelGiorno.filter(s => s.docente === doc);
+                  const slotDelDocenteOggi = orariDelGiorno.filter(s => docentiCorrispondono(s.docente, doc));
                   const haOraAdiacente = slotDelDocenteOggi.some(s => adjacentHours.includes(s.ora) && s.plesso === slot.plesso);
                   const ruolo = slotDelDocenteOggi.length > 0 ? slotDelDocenteOggi[0].ruolo : 'CURRICULARE';
                   
-                  const oreDaRecuperare = debitiOrari[doc] || 0;
+                  const oreDaRecuperare = debitiOrari[cleanStr(doc)] || 0;
                   
                   if (oreDaRecuperare > 0 && slotDelDocenteOggi.some(s => s.plesso === slot.plesso)) {
                       potentialSubstitutes.push({
@@ -542,24 +655,24 @@ export default function DashboardPage({ user, userRole }) {
 
       // 4. RICERCA INCASTRI INTELLIGENTI (Zero Costi)
       const incastriPossibili = [];
-      const orariClasse = orariDelGiorno.filter(s => classiCorrispondono(s.classe, slot.classe) && s.ora !== slot.ora);
+      const orariClasse = orariDelGiorno.filter(s => s.plesso === slot.plesso && classiCorrispondono(s.classe, slot.classe) && s.ora !== slot.ora);
       
       orariClasse.forEach(oraSpostabile => {
           const doc = oraSpostabile.docente;
-          const docLibero = !orariDelGiorno.some(s => s.docente === doc && s.ora === slot.ora);
-          const docAssente = activeAbsences.some(a => a.nome === doc && (a.tipo === 'INTERA' || a.ore.includes(slot.ora)));
-          const docGiaSostitutoOggi = substitutionsLog.some(log => log.dataISO === targetDateStr && log.docente_sostituto === doc && log.ora === slot.ora);
+          const docLibero = !orariDelGiorno.some(s => docentiCorrispondono(s.docente, doc) && s.ora === slot.ora);
+          const docAssente = activeAbsences.some(a => docentiCorrispondono(a.nome, doc) && (a.tipo === 'INTERA' || a.ore.includes(slot.ora)));
+          const docGiaSostitutoOggi = substitutionsLog.some(log => log.dataISO === targetDateStr && docentiCorrispondono(log.docente_sostituto, doc) && log.ora === slot.ora);
 
           if (docLibero && !docAssente && !docGiaSostitutoOggi) {
               let bestCand = null;
               let bestScore = -1;
 
               orariDelGiorno.forEach(cand => {
-                  if (cand.docente === doc) return;
+                  if (docentiCorrispondono(cand.docente, doc)) return;
                   if (cand.ora !== oraSpostabile.ora) return;
-                  if (substitutionsLog.some(log => log.dataISO === targetDateStr && log.docente_sostituto === cand.docente && log.ora === oraSpostabile.ora)) return;
+                  if (substitutionsLog.some(log => log.dataISO === targetDateStr && docentiCorrispondono(log.docente_sostituto, cand.docente) && log.ora === oraSpostabile.ora)) return;
 
-                  const candAssente = activeAbsences.some(a => a.nome === cand.docente && (a.tipo === 'INTERA' || a.ore.includes(oraSpostabile.ora)));
+                  const candAssente = activeAbsences.some(a => docentiCorrispondono(a.nome, cand.docente) && (a.tipo === 'INTERA' || a.ore.includes(oraSpostabile.ora)));
                   if (candAssente) return;
 
                   const isDisp = cand.tipologia === 'A DISPOSIZIONE' || cand.classe.includes('DISP');
@@ -569,19 +682,19 @@ export default function DashboardPage({ user, userRole }) {
                   if (isStessoPlesso && (isDisp || isPot)) {
                       const s = isDisp ? 85 : 80;
                       if (s > bestScore) { bestScore = s; bestCand = { ...cand, m: isDisp ? 'A Disposizione' : 'Potenziamento' }; }
-                  } else if (classiCorrispondono(cand.classe, slot.classe)) {
+                  } else if (isStessoPlesso && classiCorrispondono(cand.classe, slot.classe)) {
                       if (100 > bestScore) { bestScore = 100; bestCand = { ...cand, m: 'Compresenza' }; }
                   }
               });
 
               if (bestScore < 90) {
-                  const liberi = new Set(orariDelGiorno.map(s => s.docente));
-                  orariDelGiorno.filter(s => s.ora === oraSpostabile.ora).forEach(s => liberi.delete(s.docente));
-                  activeAbsences.forEach(a => { if (a.tipo === 'INTERA' || a.ore.includes(oraSpostabile.ora)) liberi.delete(a.nome); });
-                  substitutionsLog.filter(log => log.dataISO === targetDateStr).forEach(log => liberi.delete(log.docente_sostituto));
+                  const liberi = new Set(orariDelGiorno.map(s => cleanStr(s.docente)));
+                  orariDelGiorno.filter(s => s.ora === oraSpostabile.ora).forEach(s => liberi.delete(cleanStr(s.docente)));
+                  activeAbsences.forEach(a => { if (a.tipo === 'INTERA' || a.ore.includes(oraSpostabile.ora)) liberi.delete(cleanStr(a.nome)); });
+                  substitutionsLog.filter(log => log.dataISO === targetDateStr && log.ora === oraSpostabile.ora).forEach(log => liberi.delete(cleanStr(log.docente_sostituto)));
                   
                   liberi.forEach(lCand => {
-                      if (debitiOrari[lCand] > 0 && orariDelGiorno.some(s => s.docente === lCand && s.plesso === slot.plesso)) {
+                      if ((debitiOrari[lCand] || 0) > 0 && orariDelGiorno.some(s => docentiCorrispondono(s.docente, lCand) && s.plesso === slot.plesso)) {
                           if (90 > bestScore) {
                               bestScore = 90;
                               bestCand = { docente: lCand, m: `Recupero Ore (${debitiOrari[lCand]}h)` };
@@ -641,6 +754,7 @@ export default function DashboardPage({ user, userRole }) {
       await saveHistoricalLogsToCloud(updatedLogs);
       setActiveSlotSearch(null);
       setHoveredTeacher(null);
+      setHoveredClass(null);
   };
 
   const assignManualSubstitute = async () => {
@@ -649,8 +763,8 @@ export default function DashboardPage({ user, userRole }) {
 
       let modalitaFinale = manualSubMode;
       if (manualSubMode === 'A Pagamento') {
-          const isSoloSostegno = scheduleDB.some(s => s.docente === cleanName && s.ruolo === 'SOSTEGNO') &&
-                                 !scheduleDB.some(s => s.docente === cleanName && s.ruolo === 'CURRICULARE');
+          const isSoloSostegno = scheduleDB.some(s => docentiCorrispondono(s.docente, cleanName) && s.ruolo === 'SOSTEGNO') &&
+                                 !scheduleDB.some(s => docentiCorrispondono(s.docente, cleanName) && s.ruolo === 'CURRICULARE');
           modalitaFinale = isSoloSostegno ? "A Pagamento (Sostegno)" : "A Pagamento";
       }
       
@@ -675,7 +789,9 @@ export default function DashboardPage({ user, userRole }) {
       await saveHistoricalLogsToCloud(updatedLogs);
       setActiveSlotSearch(null);
       setManualSubInput('');
+      setActiveDropdown(null);
       setHoveredTeacher(null);
+      setHoveredClass(null);
   };
 
   const assignIncastro = async (incastro) => {
@@ -714,6 +830,7 @@ export default function DashboardPage({ user, userRole }) {
       setActiveSlotSearch(null);
       setIncastri([]);
       setHoveredTeacher(null);
+      setHoveredClass(null);
   };
 
   const pendingDrafts = filteredSubstitutionsLog.some(log => log.isDraft && log.dataISO === targetDateStr);
@@ -776,18 +893,27 @@ export default function DashboardPage({ user, userRole }) {
   const addAssemblyTeacher = () => {
     if(!assemblyTeacherInput) return;
     const cleanName = cleanStr(assemblyTeacherInput);
+    const activeDb = getFilteredScheduleDB();
     
-    if (userRole?.type !== 'VICEPRESIDENZA' && userRole?.plesso !== 'TUTTI' && userRole?.type !== 'GUEST') {
-        const appartiene = scheduleDB.some(s => s.docente === cleanName && s.plesso === userRole?.plesso);
-        if (!appartiene) {
+    const docenteEsisteEsatto = activeDb.some(s => docentiCorrispondono(s.docente, cleanName));
+    if (!docenteEsisteEsatto) {
+        const possibili = getTeacherSuggestions(cleanName);
+        if (possibili.length > 0) {
+            alert(`Seleziona il nominativo esatto dall'elenco suggerito (${possibili.slice(0, 5).join(', ')}).`);
+        } else if (userRole?.type !== 'VICEPRESIDENZA' && userRole?.plesso !== 'TUTTI' && userRole?.type !== 'GUEST') {
             alert(`Operazione negata. Il docente ${cleanName} non ha ore nel plesso di ${userRole?.plesso}.`);
-            return;
+        } else {
+            alert(`Il docente ${cleanName} non risulta presente nel database orari.`);
         }
+        return;
     }
 
-    const newDocenti = assemblyTeachersList.includes(cleanName) ? assemblyTeachersList : [...assemblyTeachersList, cleanName];
+    const newDocenti = assemblyTeachersList.some(t => docentiCorrispondono(t, cleanName))
+        ? assemblyTeachersList
+        : [...assemblyTeachersList, cleanName];
     updateAssembly(assemblyDateStr, assemblyStartTime, assemblyEndTime, newDocenti);
     setAssemblyTeacherInput('');
+    setActiveDropdown(null);
   };
 
   const getAssemblyImpact = () => {
@@ -807,7 +933,7 @@ export default function DashboardPage({ user, userRole }) {
     
     todaySlots.forEach(slot => {
         if (slot.tipologia === 'A DISPOSIZIONE' || slot.tipologia === 'POTENZIAMENTO') return;
-        const classeBase = estraiAnima(slot.classe);
+        const classeBase = `${slot.plesso}__${estraiAnima(slot.classe)}`;
         if (!gruppiClasse[classeBase]) {
             gruppiClasse[classeBase] = { 
                 classeOriginale: slot.classe, 
@@ -837,7 +963,7 @@ export default function DashboardPage({ user, userRole }) {
             if (sStart < classStartOfDay) classStartOfDay = sStart;
             if (sEnd > classEndOfDay) classEndOfDay = sEnd;
             
-            const teacherAderisce = assemblyTeachersList.some(t => slot.docente.includes(t));
+            const teacherAderisce = assemblyTeachersList.some(t => docentiCorrispondono(slot.docente, t));
             const isOverlapping = teacherAderisce && sStart < aEndMins && sEnd > aStartMins;
             
             if (isOverlapping) {
@@ -846,7 +972,7 @@ export default function DashboardPage({ user, userRole }) {
                 const coTeachers = classSlots.filter(c => 
                     c.id !== slot.id && 
                     c.ora === slot.ora && 
-                    !assemblyTeachersList.some(t => c.docente.includes(t))
+                    !assemblyTeachersList.some(t => docentiCorrispondono(c.docente, t))
                 );
                 
                 if (coTeachers.length > 0) {
@@ -1090,7 +1216,7 @@ export default function DashboardPage({ user, userRole }) {
     flatList.forEach(slot => {
         if (slot.plesso === null) {
             const oreStessoGiorno = flatList.filter(s => 
-                s.docente === slot.docente && 
+                docentiCorrispondono(s.docente, slot.docente) && 
                 s.giorno === slot.giorno && 
                 s.id !== slot.id && 
                 s.plesso !== null
@@ -1099,7 +1225,7 @@ export default function DashboardPage({ user, userRole }) {
             if (oreStessoGiorno.length > 0) {
                 slot.plesso = oreStessoGiorno[0].plesso;
             } else {
-                const oreQualsiasiGiorno = flatList.filter(s => s.docente === slot.docente && s.plesso !== null);
+                const oreQualsiasiGiorno = flatList.filter(s => docentiCorrispondono(s.docente, slot.docente) && s.plesso !== null);
                 slot.plesso = oreQualsiasiGiorno.length > 0 ? oreQualsiasiGiorno[0].plesso : "NICOLOSI";
             }
         }
@@ -1109,6 +1235,7 @@ export default function DashboardPage({ user, userRole }) {
   };
 
   const startEditingClass = (row) => {
+      setHoveredClass(null);
       setEditingRow(row.id);
       setEditValue(row.classe);
   };
@@ -1123,7 +1250,7 @@ export default function DashboardPage({ user, userRole }) {
 
               let plessoCalc = determinaPlessoDaClasse(newClass);
               if(!plessoCalc) {
-                  const oreQualsiasiGiorno = scheduleDB.filter(s => s.docente === item.docente && s.plesso !== null && s.id !== id);
+                  const oreQualsiasiGiorno = scheduleDB.filter(s => docentiCorrispondono(s.docente, item.docente) && s.plesso !== null && s.id !== id);
                   plessoCalc = oreQualsiasiGiorno.length > 0 ? oreQualsiasiGiorno[0].plesso : item.plesso; 
               }
               
@@ -1148,6 +1275,7 @@ export default function DashboardPage({ user, userRole }) {
   return (
     <div className="min-h-screen bg-[#f8f9fa] font-sans text-gray-800 print:bg-white relative">
       {renderTeacherTooltip()}
+      {renderClassTooltip()}
       
       {/* HEADER ISTITUZIONALE E NAVIGAZIONE */}
       <header className="bg-white px-6 py-4 flex justify-between items-center shadow-sm border-b border-gray-200 print:hidden">
@@ -1169,12 +1297,12 @@ export default function DashboardPage({ user, userRole }) {
 
       <nav className="bg-white border-b border-gray-200 px-6 print:hidden overflow-x-auto">
         <div className="flex space-x-6 min-w-max">
-          <button onClick={() => setActiveTab('DASHBOARD')} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'DASHBOARD' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Sostituzioni</button>
-          <button onClick={() => setActiveTab('ASSEMBLEE')} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'ASSEMBLEE' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Gestione Assemblee</button>
-          <button onClick={() => setActiveTab('STORICO')} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'STORICO' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Archivio Storico</button>
-          <button onClick={() => setActiveTab('RENDICONTAZIONE')} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'RENDICONTAZIONE' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Rendiconto Pagamenti</button>
+          <button onClick={() => { setActiveTab('DASHBOARD'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'DASHBOARD' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Sostituzioni</button>
+          <button onClick={() => { setActiveTab('ASSEMBLEE'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'ASSEMBLEE' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Gestione Assemblee</button>
+          <button onClick={() => { setActiveTab('STORICO'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'STORICO' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Archivio Storico</button>
+          <button onClick={() => { setActiveTab('RENDICONTAZIONE'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'RENDICONTAZIONE' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Rendiconto Pagamenti</button>
           {userRole?.type === 'VICEPRESIDENZA' && (
-            <button onClick={() => setActiveTab('DATABASE')} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'DATABASE' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Database Orari</button>
+            <button onClick={() => { setActiveTab('DATABASE'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'DATABASE' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Database Orari</button>
           )}
         </div>
       </nav>
@@ -1211,11 +1339,27 @@ export default function DashboardPage({ user, userRole }) {
                          
                          <div className="flex mb-3 relative">
                             <div className="flex-1 relative">
-                                <input type="text" placeholder="ES. ROSSI" value={absentInput} onChange={(e) => setAbsentInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addAbsentTeacher()} className="w-full p-2 border border-gray-300 rounded-l uppercase focus:outline-none focus:border-teal-500" />
-                                {absentInput.length >= 2 && getTeacherSuggestions(absentInput).length > 0 && !(getTeacherSuggestions(absentInput).length === 1 && getTeacherSuggestions(absentInput)[0] === cleanStr(absentInput)) && (
+                                <input
+                                  type="text"
+                                  placeholder="ES. ROSSI"
+                                  value={absentInput}
+                                  onFocus={() => setActiveDropdown('absent')}
+                                  onChange={(e) => { setAbsentInput(e.target.value); setActiveDropdown('absent'); }}
+                                  onKeyDown={(e) => e.key === 'Enter' && addAbsentTeacher()}
+                                  className="w-full p-2 border border-gray-300 rounded-l uppercase focus:outline-none focus:border-teal-500"
+                                />
+                                {activeDropdown === 'absent' && absentInput.length >= 2 && getTeacherSuggestions(absentInput).length > 0 && (
                                    <ul className="absolute z-50 w-full bg-white border border-gray-300 rounded shadow-lg max-h-40 overflow-y-auto top-full left-0 mt-1">
                                        {getTeacherSuggestions(absentInput).map(t => (
-                                           <li key={t} onClick={() => { setAbsentInput(t); handleMouseLeave(); }} onMouseMove={(e) => handleMouseMove(e, t)} onMouseLeave={handleMouseLeave} className="p-2 text-xs cursor-pointer hover:bg-teal-50 text-gray-700 font-bold uppercase border-b border-gray-100 last:border-0">{t}</li>
+                                           <li
+                                             key={t}
+                                             onClick={() => { setAbsentInput(t); setActiveDropdown(null); handleMouseLeave(); }}
+                                             onMouseMove={(e) => handleMouseMove(e, t)}
+                                             onMouseLeave={handleMouseLeave}
+                                             className="p-2 text-xs cursor-pointer hover:bg-teal-50 text-gray-700 font-bold uppercase border-b border-gray-100 last:border-0"
+                                           >
+                                             {t}
+                                           </li>
                                        ))}
                                    </ul>
                                 )}
@@ -1260,9 +1404,11 @@ export default function DashboardPage({ user, userRole }) {
                              <h4 className="font-bold text-teal-800">
                                Trova sostituto per: <span className="cursor-help border-b border-dashed border-teal-600" onMouseMove={(e) => handleMouseMove(e, activeSlotSearch.docente)} onMouseLeave={handleMouseLeave}>{activeSlotSearch.docente}</span>
                              </h4>
-                             <p className="text-sm text-teal-600">Ora: {activeSlotSearch.ora} | Classe: <strong>{activeSlotSearch.classe}</strong></p>
+                             <p className="text-sm text-teal-600">
+                               Ora: {activeSlotSearch.ora} | Classe: <strong className="cursor-help border-b border-dashed border-teal-500 pb-0.5" onMouseMove={(e) => handleClassMouseMove(e, activeSlotSearch.classe, activeSlotSearch.plesso)} onMouseLeave={handleClassMouseLeave}>{activeSlotSearch.classe}</strong>
+                             </p>
                           </div>
-                          <button onClick={() => { setActiveSlotSearch(null); handleMouseLeave(); }} className="text-teal-600 hover:text-teal-800 font-bold text-xl leading-none">&times;</button>
+                          <button onClick={() => { setActiveSlotSearch(null); handleMouseLeave(); handleClassMouseLeave(); }} className="text-teal-600 hover:text-teal-800 font-bold text-xl leading-none">&times;</button>
                        </div>
 
                        {/* INCASTRI INTELLIGENTI ZERO COSTI */}
@@ -1303,11 +1449,27 @@ export default function DashboardPage({ user, userRole }) {
                        {/* ASSEGNAZIONE MANUALE (Cambio Turno / Recupero / A Pagamento) */}
                        <div className="flex flex-col md:flex-row gap-2 mb-4 bg-white p-3 rounded border border-teal-100 shadow-sm mt-2">
                            <div className="flex-1 relative">
-                               <input type="text" placeholder="Assegna manualmente (es. ROSSI)" value={manualSubInput} onChange={(e) => setManualSubInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && assignManualSubstitute()} className="w-full p-2 border border-gray-300 rounded text-sm uppercase focus:outline-none focus:border-teal-500" />
-                               {manualSubInput.length >= 2 && getTeacherSuggestions(manualSubInput).length > 0 && !(getTeacherSuggestions(manualSubInput).length === 1 && getTeacherSuggestions(manualSubInput)[0] === cleanStr(manualSubInput)) && (
+                               <input
+                                 type="text"
+                                 placeholder="Assegna manualmente (es. ROSSI)"
+                                 value={manualSubInput}
+                                 onFocus={() => setActiveDropdown('manual')}
+                                 onChange={(e) => { setManualSubInput(e.target.value); setActiveDropdown('manual'); }}
+                                 onKeyDown={(e) => e.key === 'Enter' && assignManualSubstitute()}
+                                 className="w-full p-2 border border-gray-300 rounded text-sm uppercase focus:outline-none focus:border-teal-500"
+                               />
+                               {activeDropdown === 'manual' && manualSubInput.length >= 2 && getTeacherSuggestions(manualSubInput).length > 0 && (
                                   <ul className="absolute z-50 w-full bg-white border border-gray-300 rounded shadow-lg max-h-40 overflow-y-auto top-full left-0 mt-1">
                                       {getTeacherSuggestions(manualSubInput).map(t => (
-                                          <li key={t} onClick={() => { setManualSubInput(t); handleMouseLeave(); }} onMouseMove={(e) => handleMouseMove(e, t)} onMouseLeave={handleMouseLeave} className="p-2 text-xs cursor-pointer hover:bg-teal-50 text-gray-700 font-bold uppercase border-b border-gray-100 last:border-0">{t}</li>
+                                          <li
+                                            key={t}
+                                            onClick={() => { setManualSubInput(t); setActiveDropdown(null); handleMouseLeave(); }}
+                                            onMouseMove={(e) => handleMouseMove(e, t)}
+                                            onMouseLeave={handleMouseLeave}
+                                            className="p-2 text-xs cursor-pointer hover:bg-teal-50 text-gray-700 font-bold uppercase border-b border-gray-100 last:border-0"
+                                          >
+                                            {t}
+                                          </li>
                                       ))}
                                   </ul>
                                )}
@@ -1371,7 +1533,9 @@ export default function DashboardPage({ user, userRole }) {
                                          <td className="p-3 font-bold text-red-500">
                                             <span className="cursor-help border-b border-dashed border-red-300 pb-0.5" onMouseMove={(e) => handleMouseMove(e, slot.docente)} onMouseLeave={handleMouseLeave}>{slot.docente}</span>
                                          </td>
-                                         <td className="p-3 font-bold text-gray-800">{slot.classe}</td>
+                                         <td className="p-3 font-bold text-gray-800">
+                                            <span className="cursor-help border-b border-dashed border-gray-400 pb-0.5 hover:text-[#1a365d]" onMouseMove={(e) => handleClassMouseMove(e, slot.classe, slot.plesso)} onMouseLeave={handleClassMouseLeave}>{slot.classe}</span>
+                                         </td>
                                          <td className="p-3 text-right">
                                             {log ? (
                                                <span className="bg-green-100 text-green-700 px-3 py-1 rounded text-xs font-bold cursor-help" onMouseMove={(e) => handleMouseMove(e, log.docente_sostituto)} onMouseLeave={handleMouseLeave}>{log.docente_sostituto}</span>
@@ -1435,10 +1599,17 @@ export default function DashboardPage({ user, userRole }) {
                        <tbody className="divide-y divide-gray-200 print:divide-black">
                           {filteredSubstitutionsLog.filter(l => l.dataISO === targetDateStr).sort((a,b) => a.docente_assente.localeCompare(b.docente_assente) || a.ora.localeCompare(b.ora)).map(log => (
                              <tr key={log.id} className="hover:bg-gray-50 print:break-inside-avoid">
-                                <td className="p-2 border-r text-red-500 font-bold print:text-black">{log.docente_assente}</td>
+                                <td className="p-2 border-r text-red-500 font-bold print:text-black">
+                                   <span className="cursor-help print:cursor-auto" onMouseMove={(e) => handleMouseMove(e, log.docente_assente)} onMouseLeave={handleMouseLeave}>{log.docente_assente}</span>
+                                </td>
                                 <td className="p-2 border-r font-semibold">{log.ora}</td>
-                                <td className="p-2 border-r font-bold">{log.classe} <span className="text-[10px] text-gray-500 font-normal ml-1">({log.plesso})</span></td>
-                                <td className="p-2 border-r text-green-600 font-bold print:text-black">{log.docente_sostituto}</td>
+                                <td className="p-2 border-r font-bold">
+                                   <span className="cursor-help border-b border-dashed border-gray-300 pb-0.5 hover:text-[#1a365d] print:border-0" onMouseMove={(e) => handleClassMouseMove(e, log.classe, log.plesso)} onMouseLeave={handleClassMouseLeave}>{log.classe}</span>
+                                   <span className="text-[10px] text-gray-500 font-normal ml-1">({log.plesso})</span>
+                                </td>
+                                <td className="p-2 border-r text-green-600 font-bold print:text-black">
+                                   <span className="cursor-help print:cursor-auto" onMouseMove={(e) => handleMouseMove(e, log.docente_sostituto)} onMouseLeave={handleMouseLeave}>{log.docente_sostituto}</span>
+                                </td>
                                 <td className="p-2 border-r text-xs text-gray-700 font-bold">
                                    {log.isDraft && <span className="bg-yellow-100 text-yellow-800 border border-yellow-200 px-1 py-0.5 rounded font-bold text-[9px] mr-2 print:hidden">BOZZA</span>}
                                    {log.modalita}
@@ -1500,11 +1671,27 @@ export default function DashboardPage({ user, userRole }) {
                     <label className="block text-xs font-bold text-gray-500 uppercase mb-2">Aggiungi Docenti Aderenti</label>
                     <div className="flex gap-2 relative">
                        <div className="flex-1 relative">
-                           <input type="text" placeholder="Es. ROSSI" value={assemblyTeacherInput} onChange={(e) => setAssemblyTeacherInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addAssemblyTeacher()} className="w-full p-2 border border-gray-300 rounded uppercase focus:outline-none focus:border-teal-500" />
-                           {assemblyTeacherInput.length >= 2 && getTeacherSuggestions(assemblyTeacherInput).length > 0 && !(getTeacherSuggestions(assemblyTeacherInput).length === 1 && getTeacherSuggestions(assemblyTeacherInput)[0] === cleanStr(assemblyTeacherInput)) && (
+                           <input
+                             type="text"
+                             placeholder="Es. ROSSI"
+                             value={assemblyTeacherInput}
+                             onFocus={() => setActiveDropdown('assembly')}
+                             onChange={(e) => { setAssemblyTeacherInput(e.target.value); setActiveDropdown('assembly'); }}
+                             onKeyDown={(e) => e.key === 'Enter' && addAssemblyTeacher()}
+                             className="w-full p-2 border border-gray-300 rounded uppercase focus:outline-none focus:border-teal-500"
+                           />
+                           {activeDropdown === 'assembly' && assemblyTeacherInput.length >= 2 && getTeacherSuggestions(assemblyTeacherInput).length > 0 && (
                                <ul className="absolute z-50 w-full bg-white border border-gray-300 rounded shadow-lg max-h-40 overflow-y-auto top-full left-0 mt-1">
                                    {getTeacherSuggestions(assemblyTeacherInput).map(t => (
-                                       <li key={t} onClick={() => { setAssemblyTeacherInput(t); handleMouseLeave(); }} onMouseMove={(e) => handleMouseMove(e, t)} onMouseLeave={handleMouseLeave} className="p-2 text-xs cursor-pointer hover:bg-teal-50 text-gray-700 font-bold uppercase border-b border-gray-100 last:border-0">{t}</li>
+                                       <li
+                                         key={t}
+                                         onClick={() => { setAssemblyTeacherInput(t); setActiveDropdown(null); handleMouseLeave(); }}
+                                         onMouseMove={(e) => handleMouseMove(e, t)}
+                                         onMouseLeave={handleMouseLeave}
+                                         className="p-2 text-xs cursor-pointer hover:bg-teal-50 text-gray-700 font-bold uppercase border-b border-gray-100 last:border-0"
+                                       >
+                                         {t}
+                                       </li>
                                    ))}
                                </ul>
                            )}
@@ -1517,7 +1704,7 @@ export default function DashboardPage({ user, userRole }) {
                     {filteredAssemblyTeachers.map(t => (
                        <span key={t} className="bg-white border border-gray-200 shadow-sm px-2 py-1.5 text-xs font-bold rounded flex items-center gap-2">
                           <span className="cursor-help" onMouseMove={(e) => handleMouseMove(e, t)} onMouseLeave={handleMouseLeave}>{t}</span>
-                          <button onClick={() => updateAssembly(assemblyDateStr, assemblyStartTime, assemblyEndTime, assembliesDB.find(a => a.dataISO === assemblyDateStr).docenti.filter(x => x !== t))} className="text-gray-400 hover:text-red-500 bg-gray-100 px-1 rounded">&times;</button>
+                          <button onClick={() => updateAssembly(assemblyDateStr, assemblyStartTime, assemblyEndTime, assembliesDB.find(a => a.dataISO === assemblyDateStr).docenti.filter(x => !docentiCorrispondono(x, t)))} className="text-gray-400 hover:text-red-500 bg-gray-100 px-1 rounded">&times;</button>
                        </span>
                     ))}
                  </div>
@@ -1549,7 +1736,9 @@ export default function DashboardPage({ user, userRole }) {
                     <tbody className="divide-y divide-gray-100 print:divide-gray-300">
                        {getAssemblyImpact().map((slot, i) => (
                           <tr key={i} className="hover:bg-gray-50 print:break-inside-avoid">
-                             <td className="p-2 font-bold text-base">{slot.classe}</td>
+                             <td className="p-2 font-bold text-base">
+                                <span className="cursor-help border-b border-dashed border-gray-300 pb-0.5 hover:text-[#1a365d] print:border-0" onMouseMove={(e) => handleClassMouseMove(e, slot.classe, slot.plesso)} onMouseLeave={handleClassMouseLeave}>{slot.classe}</span>
+                             </td>
                              <td className="p-2 font-semibold text-gray-700 print:hidden text-xs">{slot.ora}</td>
                              <td className="p-2 print:hidden">
                                 <span className={`text-xs font-bold px-2 py-1.5 rounded border ${slot.status === 'REGOLARE' ? 'bg-green-50 text-green-700 border-green-200' : slot.status.includes('VARIAZIONI') ? 'bg-orange-50 text-orange-700 border-orange-200' : 'bg-red-50 text-red-700 border-red-200'}`}>{slot.note}</span>
@@ -1602,9 +1791,15 @@ export default function DashboardPage({ user, userRole }) {
                           <tr key={log.id} className="hover:bg-gray-50">
                              <td className="p-3 font-semibold text-gray-600">{formatDataEstesa(log.dataISO)}</td>
                              <td className="p-3 font-bold text-xs">{log.plesso}</td>
-                             <td className="p-3 text-red-500 font-bold">{log.docente_assente}</td>
-                             <td className="p-3 font-semibold text-gray-800">{log.ora} <span className="font-bold ml-1">{log.classe}</span></td>
-                             <td className="p-3 text-green-600 font-bold">{log.docente_sostituto}</td>
+                             <td className="p-3 text-red-500 font-bold">
+                                <span className="cursor-help" onMouseMove={(e) => handleMouseMove(e, log.docente_assente)} onMouseLeave={handleMouseLeave}>{log.docente_assente}</span>
+                             </td>
+                             <td className="p-3 font-semibold text-gray-800">
+                                {log.ora} <span className="font-bold ml-1 cursor-help border-b border-dashed border-gray-300 hover:text-[#1a365d]" onMouseMove={(e) => handleClassMouseMove(e, log.classe, log.plesso)} onMouseLeave={handleClassMouseLeave}>{log.classe}</span>
+                             </td>
+                             <td className="p-3 text-green-600 font-bold">
+                                <span className="cursor-help" onMouseMove={(e) => handleMouseMove(e, log.docente_sostituto)} onMouseLeave={handleMouseLeave}>{log.docente_sostituto}</span>
+                             </td>
                              <td className="p-3 text-[10px] text-gray-500 font-semibold tracking-wide">
                                 <div className="uppercase font-bold text-gray-700">{log.modalita}</div>
                                 <div className="text-gray-400 mt-0.5">{log.responsabile_firma}</div>
@@ -1786,7 +1981,9 @@ export default function DashboardPage({ user, userRole }) {
                                              <tr key={log.id} className="hover:bg-gray-50">
                                                  <td className="p-2 border-r font-semibold">{formatDataEstesa(log.dataISO)}</td>
                                                  <td className="p-2 border-r text-green-700 font-bold print:text-black">{log.docente_sostituto}</td>
-                                                 <td className="p-2 border-r">{log.ora} in <span className="font-bold">{log.classe}</span></td>
+                                                 <td className="p-2 border-r">
+                                                     {log.ora} in <span className="font-bold cursor-help border-b border-dashed border-gray-300 hover:text-[#1a365d] print:border-0" onMouseMove={(e) => handleClassMouseMove(e, log.classe, log.plesso)} onMouseLeave={handleClassMouseLeave}>{log.classe}</span>
+                                                 </td>
                                                  <td className="p-2 border-r text-red-500 print:text-gray-700">{log.docente_assente}</td>
                                                  <td className="p-2 text-xs italic">{log.responsabile_firma}</td>
                                              </tr>
@@ -1938,7 +2135,7 @@ export default function DashboardPage({ user, userRole }) {
                                       {editingRow === row.id ? (
                                           <input type="text" className="border border-teal-500 px-2 py-0.5 w-24 text-sm uppercase focus:outline-none rounded" value={editValue} onChange={(e) => setEditValue(e.target.value)} onBlur={() => saveEditedClass(row.id)} onKeyDown={(e) => e.key === 'Enter' && saveEditedClass(row.id)} autoFocus />
                                       ) : (
-                                          <span className="text-teal-600 hover:underline" title="Clicca per modificare">{row.classe}</span>
+                                          <span className="text-teal-600 hover:underline cursor-help" title="Clicca per modificare" onMouseMove={(e) => handleClassMouseMove(e, row.classe, row.plesso)} onMouseLeave={handleClassMouseLeave}>{row.classe}</span>
                                       )}
                                   </td>
                                   <td className="px-3 py-2 text-[10px] font-bold text-gray-500 uppercase tracking-wide">{row.plesso}</td>
