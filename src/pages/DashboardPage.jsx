@@ -84,14 +84,12 @@ export default function DashboardPage({ user, userRole }) {
         if (classeClean.includes('NICOLOSI')) return "NICOLOSI";
     }
 
-    // 1. Prima cerca corrispondenza esatta
     for (const [plesso, classiArray] of Object.entries(MAPPA_CLASSI_PLESSI)) {
       for (const sigla of classiArray) {
         if (classeNoSpace === sigla.toUpperCase().replace(/\s+/g, '')) return plesso;
       }
     }
 
-    // 2. Poi cerca per inclusione dando priorità alle sigle più lunghe
     const tutteLeSigle = [];
     for (const [plesso, classiArray] of Object.entries(MAPPA_CLASSI_PLESSI)) {
       for (const sigla of classiArray) {
@@ -108,7 +106,9 @@ export default function DashboardPage({ user, userRole }) {
   };
 
   const getDayName = (dateString) => {
-    const d = new Date(dateString);
+    if (!dateString) return 'LUNEDI';
+    const parts = String(dateString).split('-').map(Number);
+    const d = parts.length === 3 ? new Date(parts[0], parts[1] - 1, parts[2]) : new Date(dateString);
     const days = ['DOMENICA', 'LUNEDI', 'MARTEDI', 'MERCOLEDI', 'GIOVEDI', 'VENERDI', 'SABATO'];
     return days[d.getDay()];
   };
@@ -120,7 +120,6 @@ export default function DashboardPage({ user, userRole }) {
     return String(str).trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/['`’´]/g, '').replace(/\s+/g, ' ');  
   };
 
-  // Confronto ESATTO tra docenti (risolve il bug DORO vs DOROTEA e ogni omonimia parziale)
   const docentiCorrispondono = (docA, docB) => {
     if (!docA || !docB) return false;
     return cleanStr(docA) === cleanStr(docB);
@@ -137,11 +136,23 @@ export default function DashboardPage({ user, userRole }) {
   };
 
   const formatDataEstesa = (dateStr) => {
-    const d = new Date(dateStr);
+    if (!dateStr) return '';
+    const parts = String(dateStr).split('-').map(Number);
+    const d = parts.length === 3 ? new Date(parts[0], parts[1] - 1, parts[2]) : new Date(dateStr);
     return d.toLocaleDateString('it-IT', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
   };
 
-  // Funzioni utilitarie per il tempo (Assembly)
+  const formatDataBreve = (dateStr) => {
+    if (!dateStr) return '';
+    const parts = String(dateStr).split('-');
+    return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : dateStr;
+  };
+
+  const formatOraLabel = (orarioStr) => {
+    const fascia = FASCIE_ORARIE_STANDARD.find(f => f.orario === orarioStr);
+    return fascia ? fascia.label : orarioStr;
+  };
+
   const timeToMins = (t) => {
     if (!t) return 0;
     const [h, m] = t.split(':').map(Number);
@@ -299,6 +310,102 @@ export default function DashboardPage({ user, userRole }) {
     if (userRole?.type === 'VICEPRESIDENZA' || userRole?.plesso === 'TUTTI' || userRole?.type === 'GUEST') return true;
     return scheduleDB.some(s => s.giorno === assemblyDay && docentiCorrispondono(s.docente, t) && s.plesso === userRole?.plesso);
   });
+
+  // === MOTORE UNICO RECUPERO ORE (PERMESSI EFFETTIVI - RECUPERI EFFETTUATI) ===
+  const getRecuperoOreReport = () => {
+      const mappa = {};
+
+      // 1. Calcola ore effettive di permesso parziale (deduplicate su data+ora e verificate sull'orario reale)
+      absentTeachers.forEach(a => {
+          if (a.tipo !== 'PARZIALE') return;
+          const key = cleanStr(a.nome);
+          if (!key) return;
+
+          if (!mappa[key]) {
+              mappa[key] = {
+                  docente: key,
+                  slotUniciPermesso: new Set(),
+                  permessiDettaglio: [],
+                  recuperiDettaglio: []
+              };
+          }
+
+          const uniqueSelected = Array.from(new Set(a.ore || []));
+          const giornoPermesso = getDayName(a.dataISO);
+
+          let oreEffettive = uniqueSelected;
+          if (scheduleDB.length > 0) {
+              const teacherSlotsThatDay = scheduleDB.filter(
+                  s => docentiCorrispondono(s.docente, key) && s.giorno === giornoPermesso
+              );
+              oreEffettive = uniqueSelected.filter(ora => teacherSlotsThatDay.some(s => s.ora === ora));
+          }
+
+          oreEffettive.forEach(ora => {
+              mappa[key].slotUniciPermesso.add(`${a.dataISO}|${ora}`);
+          });
+
+          mappa[key].permessiDettaglio.push({
+              id: a.id,
+              dataISO: a.dataISO,
+              oreEffettive,
+              oreSelezionate: uniqueSelected
+          });
+      });
+
+      // 2. Scala tutte le sostituzioni effettuate in modalità Recupero (incluse bozze correnti)
+      substitutionsLog.forEach(log => {
+          if (!(log.modalita || '').toUpperCase().includes('RECUPERO')) return;
+          const key = cleanStr(log.docente_sostituto);
+          if (!key) return;
+
+          if (!mappa[key]) {
+              mappa[key] = {
+                  docente: key,
+                  slotUniciPermesso: new Set(),
+                  permessiDettaglio: [],
+                  recuperiDettaglio: []
+              };
+          }
+
+          mappa[key].recuperiDettaglio.push({
+              id: log.id,
+              dataISO: log.dataISO,
+              ora: log.ora,
+              classe: log.classe,
+              plesso: log.plesso,
+              isDraft: !!log.isDraft
+          });
+      });
+
+      return Object.values(mappa)
+          .map(item => {
+              const orePermesso = item.slotUniciPermesso.size;
+              const oreRecuperate = item.recuperiDettaglio.length;
+              const daRendere = Math.max(0, orePermesso - oreRecuperate);
+              return {
+                  docente: item.docente,
+                  orePermesso,
+                  oreRecuperate,
+                  daRendere,
+                  permessiDettaglio: item.permessiDettaglio.sort((a, b) => (b.dataISO || '').localeCompare(a.dataISO || '')),
+                  recuperiDettaglio: item.recuperiDettaglio.sort((a, b) => (b.dataISO || '').localeCompare(a.dataISO || ''))
+              };
+          })
+          .sort((a, b) => b.daRendere - a.daRendere || a.docente.localeCompare(b.docente));
+  };
+
+  const recuperoOreReport = getRecuperoOreReport();
+  const filteredRecuperoOreReport = recuperoOreReport.filter(item => {
+      if (userRole?.type === 'VICEPRESIDENZA' || userRole?.plesso === 'TUTTI' || userRole?.type === 'GUEST') return true;
+      return scheduleDB.some(s => docentiCorrispondono(s.docente, item.docente) && s.plesso === userRole?.plesso);
+  });
+
+  const rimuoviTuttiPermessiDocente = async (docenteNome) => {
+      if (!window.confirm(`Vuoi eliminare tutti i permessi parziali registrati per ${docenteNome}?`)) return;
+      const updated = absentTeachers.filter(a => !(a.tipo === 'PARZIALE' && docentiCorrispondono(a.nome, docenteNome)));
+      await syncAbsences(updated);
+  };
 
   // === CALCOLO BUDGET RENDICONTAZIONE ===
   const getPlessoBudgetMax = (plessoName) => {
@@ -479,7 +586,6 @@ export default function DashboardPage({ user, userRole }) {
     const cleanName = cleanStr(absentInput);
     const activeDb = getFilteredScheduleDB();
 
-    // Verifica corrispondenza ESATTA nel database per evitare nomi incompleti o ambigui
     const docenteEsisteEsatto = activeDb.some(s => docentiCorrispondono(s.docente, cleanName));
     if (!docenteEsisteEsatto) {
         const possibili = getTeacherSuggestions(cleanName);
@@ -493,16 +599,39 @@ export default function DashboardPage({ user, userRole }) {
         return;
     }
 
-    if(absenceMode === 'PARZIALE' && selectedPartialHours.length === 0) return alert("Seleziona almeno un'ora.");
+    let oreDaSalvare = [];
+    if (absenceMode === 'PARZIALE') {
+        if (selectedPartialHours.length === 0) return alert("Seleziona almeno un'ora.");
+
+        const oreServizioOggi = Array.from(new Set(
+            scheduleDB
+                .filter(s => docentiCorrispondono(s.docente, cleanName) && s.giorno === targetDay)
+                .map(s => s.ora)
+        ));
+
+        oreDaSalvare = Array.from(new Set(selectedPartialHours)).filter(ora => oreServizioOggi.includes(ora));
+
+        if (oreDaSalvare.length === 0) {
+            const elencoOreOggi = oreServizioOggi.length > 0
+                ? oreServizioOggi.sort().map(formatOraLabel).join(', ')
+                : 'nessuna ora in servizio';
+            alert(`Il docente ${cleanName} non ha servizio nelle ore selezionate di ${targetDay}. Ore di servizio previste: ${elencoOreOggi}.`);
+            return;
+        }
+    }
     
-    const existingIndex = absentTeachers.findIndex(t => docentiCorrispondono(t.nome, cleanName) && t.dataISO === targetDateStr);
-    const newRecord = { id: existingIndex >= 0 ? absentTeachers[existingIndex].id : crypto.randomUUID(), nome: cleanName, tipo: absenceMode, ore: absenceMode === 'PARZIALE' ? [...selectedPartialHours] : [], dataISO: targetDateStr };
+    // Rimuove eventuali record duplicati dello stesso docente nella stessa data e inserisce il record pulito
+    const others = absentTeachers.filter(t => !(docentiCorrispondono(t.nome, cleanName) && t.dataISO === targetDateStr));
+    const existing = absentTeachers.find(t => docentiCorrispondono(t.nome, cleanName) && t.dataISO === targetDateStr);
+    const newRecord = {
+        id: existing ? existing.id : crypto.randomUUID(),
+        nome: cleanName,
+        tipo: absenceMode,
+        ore: absenceMode === 'PARZIALE' ? oreDaSalvare : [],
+        dataISO: targetDateStr
+    };
     
-    let updated = [...absentTeachers];
-    if (existingIndex >= 0) updated[existingIndex] = newRecord;
-    else updated.push(newRecord);
-    
-    syncAbsences(updated);
+    syncAbsences([...others, newRecord]);
     setAbsentInput(''); setSelectedPartialHours([]); setActiveDropdown(null);
   };
 
@@ -571,19 +700,10 @@ export default function DashboardPage({ user, userRole }) {
           }
       });
 
-      // === CALCOLO ORE DA RECUPERARE (Permessi parziali - Recuperi già fatti) ===
+      // === CALCOLO ORE DA RECUPERARE (dal motore unico verificato e deduplicato) ===
       const debitiOrari = {};
-      absentTeachers.forEach(a => {
-          if (a.tipo === 'PARZIALE') {
-              const key = cleanStr(a.nome);
-              debitiOrari[key] = (debitiOrari[key] || 0) + (a.ore?.length || 0);
-          }
-      });
-      historicalLogs.forEach(log => {
-          if (log.modalita === 'Recupero' || log.modalita === 'Recupero Ore') {
-              const key = cleanStr(log.docente_sostituto);
-              debitiOrari[key] = (debitiOrari[key] || 0) - 1;
-          }
+      getRecuperoOreReport().forEach(item => {
+          debitiOrari[cleanStr(item.docente)] = item.daRendere;
       });
 
       // 2. RICERCA DOCENTI "LIBERI" E "RECUPERO" - ORE CONTIGUE
@@ -1300,6 +1420,14 @@ export default function DashboardPage({ user, userRole }) {
           <button onClick={() => { setActiveTab('DASHBOARD'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'DASHBOARD' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Sostituzioni</button>
           <button onClick={() => { setActiveTab('ASSEMBLEE'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'ASSEMBLEE' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Gestione Assemblee</button>
           <button onClick={() => { setActiveTab('STORICO'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'STORICO' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Archivio Storico</button>
+          <button onClick={() => { setActiveTab('RECUPERO'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'RECUPERO' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+            Recupero Ore
+            {filteredRecuperoOreReport.filter(r => r.daRendere > 0).length > 0 && (
+              <span className="ml-1.5 bg-orange-100 text-orange-700 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
+                {filteredRecuperoOreReport.filter(r => r.daRendere > 0).length}
+              </span>
+            )}
+          </button>
           <button onClick={() => { setActiveTab('RENDICONTAZIONE'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'RENDICONTAZIONE' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Rendiconto Pagamenti</button>
           {userRole?.type === 'VICEPRESIDENZA' && (
             <button onClick={() => { setActiveTab('DATABASE'); setHoveredTeacher(null); setHoveredClass(null); setActiveDropdown(null); }} className={`py-3 px-2 font-bold text-sm border-b-4 transition-colors ${activeTab === 'DATABASE' ? 'border-teal-400 text-teal-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Database Orari</button>
@@ -1332,7 +1460,7 @@ export default function DashboardPage({ user, userRole }) {
 
                  <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
                      <h3 className="text-lg font-bold text-gray-800 border-b border-gray-100 pb-2 mb-4">1. Docenti Assenti</h3>
-                     <input type="date" value={targetDateStr} onChange={(e) => setTargetDateStr(e.target.value)} className="w-full p-2 border border-gray-300 rounded mb-4 focus:outline-none focus:border-teal-500" />
+                     <input type="date" value={targetDateStr} onChange={(e) => { setTargetDateStr(e.target.value); setSelectedPartialHours([]); }} className="w-full p-2 border border-gray-300 rounded mb-4 focus:outline-none focus:border-teal-500" />
                      
                      <div className="bg-gray-50 p-3 rounded-lg border border-gray-200 mb-4">
                          <label className="block text-xs font-bold text-gray-600 mb-2 uppercase">Aggiungi Assenza (Cognome)</label>
@@ -1368,7 +1496,7 @@ export default function DashboardPage({ user, userRole }) {
                          </div>
 
                          <div className="flex bg-white border border-gray-300 rounded-md overflow-hidden mb-2">
-                            <button onClick={() => setAbsenceMode('INTERA')} className={`flex-1 text-xs py-2 font-bold ${absenceMode === 'INTERA' ? 'bg-teal-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>Tutto il giorno</button>
+                            <button onClick={() => { setAbsenceMode('INTERA'); setSelectedPartialHours([]); }} className={`flex-1 text-xs py-2 font-bold ${absenceMode === 'INTERA' ? 'bg-teal-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>Tutto il giorno</button>
                             <button onClick={() => setAbsenceMode('PARZIALE')} className={`flex-1 text-xs py-2 font-bold ${absenceMode === 'PARZIALE' ? 'bg-teal-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>Permesso</button>
                          </div>
                          {absenceMode === 'PARZIALE' && (
@@ -1384,7 +1512,11 @@ export default function DashboardPage({ user, userRole }) {
                         <div key={t.id} className="flex justify-between items-center bg-white border-l-4 border-red-500 shadow-sm p-2 mb-2 rounded-r">
                            <div>
                               <span className="font-bold text-sm block text-gray-800 cursor-help border-b border-dashed border-gray-300 w-fit" onMouseMove={(e) => handleMouseMove(e, t.nome)} onMouseLeave={handleMouseLeave}>{t.nome}</span>
-                              <span className="text-[10px] text-gray-500">{t.tipo === 'INTERA' ? 'Tutto il giorno' : 'Permesso Parziale'}</span>
+                              <span className="text-[10px] text-gray-500">
+                                {t.tipo === 'INTERA'
+                                  ? 'Tutto il giorno'
+                                  : `Permesso Parziale (${(t.ore || []).map(formatOraLabel).join(', ')} — ${(t.ore || []).length}h)`}
+                              </span>
                            </div>
                            <button onClick={() => syncAbsences(absentTeachers.filter(a => a.id !== t.id))} className="text-red-400 hover:text-red-600 font-bold px-2 text-lg">&times;</button>
                         </div>
@@ -1809,6 +1941,113 @@ export default function DashboardPage({ user, userRole }) {
                     </tbody>
                  </table>
               </div>
+           </div>
+        )}
+
+        {/* ================= TAB RECUPERO ORE (PERMESSI PARZIALI) ================= */}
+        {activeTab === 'RECUPERO' && (
+           <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5">
+              <div className="flex flex-col md:flex-row justify-between md:items-center gap-3 mb-6 border-b border-gray-100 pb-4">
+                 <div>
+                    <h3 className="text-lg font-bold text-gray-800">Registro Permessi Orari e Ore da Recuperare</h3>
+                    <p className="text-xs text-gray-500 font-semibold mt-1">
+                       Verifica le date di permesso che generano il debito orario e rimuovi eventuali inserimenti di test o errati.
+                    </p>
+                 </div>
+              </div>
+
+              {filteredRecuperoOreReport.length === 0 ? (
+                 <div className="py-10 text-center text-gray-400 bg-gray-50 border border-dashed border-gray-200 rounded-lg text-sm font-medium">
+                    Nessun permesso orario o recupero registrato.
+                 </div>
+              ) : (
+                 <div className="overflow-x-auto">
+                    <table className="min-w-full text-sm text-left border border-gray-200">
+                       <thead className="bg-gray-100 border-b border-gray-200">
+                          <tr>
+                             <th className="p-3 font-bold text-gray-600 uppercase text-xs">Docente</th>
+                             <th className="p-3 font-bold text-gray-600 uppercase text-xs">Permessi Registrati (Data e Ore)</th>
+                             <th className="p-3 font-bold text-gray-600 uppercase text-xs">Recuperi Effettuati</th>
+                             <th className="p-3 font-bold text-gray-600 uppercase text-xs text-center">Saldo Da Rendere</th>
+                             <th className="p-3 font-bold text-gray-600 uppercase text-xs text-right">Azioni</th>
+                          </tr>
+                       </thead>
+                       <tbody className="divide-y divide-gray-100">
+                          {filteredRecuperoOreReport.map(item => (
+                             <tr key={item.docente} className="hover:bg-gray-50 align-top">
+                                <td className="p-3 font-bold text-gray-800 whitespace-nowrap">
+                                   <span className="cursor-help border-b border-dashed border-gray-400 pb-0.5 hover:text-teal-700" onMouseMove={(e) => handleMouseMove(e, item.docente)} onMouseLeave={handleMouseLeave}>
+                                      {item.docente}
+                                   </span>
+                                   <span className="block text-[10px] text-gray-400 font-semibold mt-1">
+                                      Permessi: {item.orePermesso}h · Recuperi: {item.oreRecuperate}h
+                                   </span>
+                                </td>
+                                <td className="p-3">
+                                   {item.permessiDettaglio.length === 0 ? (
+                                      <span className="text-xs text-gray-400 italic">Nessuno</span>
+                                   ) : (
+                                      <div className="flex flex-wrap gap-1.5">
+                                         {item.permessiDettaglio.map(p => (
+                                            <span key={p.id} className="inline-flex items-center gap-1.5 bg-red-50 border border-red-200 text-red-700 px-2 py-1 rounded text-xs font-semibold">
+                                               <span>
+                                                  {formatDataBreve(p.dataISO)} ({p.oreEffettive.length > 0 ? p.oreEffettive.map(formatOraLabel).join(', ') : '0h valide'})
+                                               </span>
+                                               {userRole?.type !== 'GUEST' && (
+                                                  <button
+                                                     onClick={() => syncAbsences(absentTeachers.filter(a => a.id !== p.id))}
+                                                     className="text-red-400 hover:text-red-700 font-bold leading-none ml-0.5"
+                                                     title="Elimina questo permesso da Firebase"
+                                                  >
+                                                     &times;
+                                                  </button>
+                                               )}
+                                            </span>
+                                         ))}
+                                      </div>
+                                   )}
+                                </td>
+                                <td className="p-3">
+                                   {item.recuperiDettaglio.length === 0 ? (
+                                      <span className="text-xs text-gray-400 italic">Nessuno</span>
+                                   ) : (
+                                      <div className="flex flex-wrap gap-1.5">
+                                         {item.recuperiDettaglio.map(r => (
+                                            <span key={r.id} className="inline-flex items-center gap-1 bg-green-50 border border-green-200 text-green-700 px-2 py-1 rounded text-xs font-semibold">
+                                               {formatDataBreve(r.dataISO)} · {formatOraLabel(r.ora)} ({r.classe})
+                                               {r.isDraft && <span className="text-[9px] bg-yellow-100 text-yellow-800 px-1 rounded">BOZZA</span>}
+                                            </span>
+                                         ))}
+                                      </div>
+                                   )}
+                                </td>
+                                <td className="p-3 text-center whitespace-nowrap">
+                                   {item.daRendere > 0 ? (
+                                      <span className="bg-orange-100 text-orange-800 px-3 py-1 rounded-full text-xs font-bold uppercase">
+                                         {item.daRendere}h da rendere
+                                      </span>
+                                   ) : (
+                                      <span className="bg-green-100 text-green-700 px-3 py-1 rounded-full text-xs font-bold uppercase">
+                                         Pari (0h)
+                                      </span>
+                                   )}
+                                </td>
+                                <td className="p-3 text-right whitespace-nowrap">
+                                   {userRole?.type !== 'GUEST' && item.permessiDettaglio.length > 0 && (
+                                      <button
+                                         onClick={() => rimuoviTuttiPermessiDocente(item.docente)}
+                                         className="text-red-500 hover:text-white border border-red-300 hover:bg-red-500 px-2.5 py-1 rounded text-[11px] font-bold uppercase transition-colors"
+                                      >
+                                         Azzera Permessi
+                                      </button>
+                                   )}
+                                </td>
+                             </tr>
+                          ))}
+                       </tbody>
+                    </table>
+                 </div>
+              )}
            </div>
         )}
 
